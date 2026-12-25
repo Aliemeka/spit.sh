@@ -1,12 +1,14 @@
 # API Performance PRD (Backend)
 
+**Status:** Items 1–7 done on branch `optimizations` (commits `225a313`, `6529990`). Item 8 is open, and the changes still need checking on PostgreSQL. Last updated 2026-12-25.
+
 ## Overview
 
-A review of the FastAPI backend found several endpoints that do far more database and disk work than they need to. The worst cases sit on the two paths that grow with usage: the **redirect path** (every click on a short link) and the **analytics endpoint** (every dashboard chart). Neither causes problems at today's traffic, but both grow linearly with clicks, and the analytics timeseries in particular will fail outright on a busy project with `interval=all`.
+A review of the FastAPI backend found several endpoints that do far more database and disk work than they need to. The worst cases sit on the two paths that grow with usage: the **redirect path** (every click on a short link) and the **analytics endpoint** (every dashboard chart). Neither causes problems at today's traffic, but both grow linearly with clicks, and the analytics timeseries in particular would fail outright on a busy project with `interval=all`.
 
-This PRD lists each problem, the fix, and how to know it worked. It also covers a missing ownership check that was found during the same review. That check is a security fix, not an optimization, and it ships first.
+This PRD lists each problem, the fix, and how to know it worked. It also covers a missing ownership check that was found during the same review. That check is a security fix, not an optimization.
 
-No API response shapes change, except that analytics breakdowns gain a row limit (see [Breakdown row limits](#5-breakdown-row-limits)).
+No API response shapes change, except that analytics breakdowns gain a row limit (see [Breakdown row limits](#5-breakdown-row-limits-p2)).
 
 ---
 
@@ -26,9 +28,22 @@ No API response shapes change, except that analytics breakdowns gain a row limit
 
 ---
 
-## Already done
+## Status
 
-These came out of the same review and are already in the working tree.
+| # | Item | Priority | Status | Commit |
+| - | --- | --- | --- | --- |
+| 1 | [Link ownership check](#1-link-ownership-check-on-update-and-delete-p0-security) | P0 | Done | `225a313` |
+| 2 | [Timeseries aggregation in the database](#2-timeseries-aggregation-in-the-database-p1) | P1 | Done, needs PostgreSQL check | `225a313` |
+| 3 | [Reuse one GeoIP reader](#3-reuse-one-geoip-reader-p1) | P1 | Done | `225a313` |
+| 4 | [Fewer queries per click](#4-fewer-queries-per-click-p1) | P1 | Done, needs PostgreSQL check | `225a313` |
+| 5 | [Breakdown row limits](#5-breakdown-row-limits-p2) | P2 | Done | `225a313` |
+| 6 | [Single-query project access check](#6-single-query-project-access-check-p2) | P2 | Done | `225a313` |
+| 7 | [Link update response](#7-link-update-response-p2) | P2 | Done | `6529990` |
+| 8 | [Check the click breakdown indexes](#8-check-the-click-breakdown-indexes-p3) | P3 | Open | — |
+
+### Done before this PRD
+
+These came out of the same review and were committed first.
 
 | Change | Where | Effect |
 | --- | --- | --- |
@@ -39,13 +54,13 @@ These came out of the same review and are already in the working tree.
 
 ## Work items
 
-Ordered by priority. P0 ships first and on its own.
-
 ### 1. Link ownership check on update and delete (P0, security)
 
-**Problem.** `PATCH` and `DELETE /projects/{project_slug}/links/{link_id}` check that the caller is a member of `project_slug`. They then call [`update_link`](../../../be/crud/link.py) and [`delete_link`](../../../be/crud/link.py), which load the link by `link_id` alone. A member of any project can edit or delete a link in any other project if they know its UUID.
+**Status.** Done in `225a313`.
 
-**Fix.** Pass `project_id` into both CRUD functions and load the link with `Link.id == link_id AND Link.project_id == project_id`. A link in another project returns `404 Link not found`, the same response as a link that does not exist, so the endpoint does not reveal which UUIDs are valid.
+**Problem.** `PATCH` and `DELETE /projects/{project_slug}/links/{link_id}` checked that the caller was a member of `project_slug`. They then called [`update_link`](../../../be/crud/link.py) and [`delete_link`](../../../be/crud/link.py), which loaded the link by `link_id` alone. A member of any project could edit or delete a link in any other project if they knew its UUID.
+
+**Fix.** Both CRUD functions take a `project_id` and load the link through `_get_project_link`, which matches `Link.id == link_id AND Link.project_id == project_id`. A link in another project returns `404 Link not found`, the same response as a link that does not exist, so the endpoint does not reveal which UUIDs are valid.
 
 **Acceptance.**
 - A member of project A gets `404` when they `PATCH` or `DELETE` a link that belongs to project B, and the link is unchanged.
@@ -53,27 +68,33 @@ Ordered by priority. P0 ships first and on its own.
 
 ### 2. Timeseries aggregation in the database (P1)
 
-**Problem.** [`get_timeseries_raw`](../../../be/crud/analytics.py) selects the `created_at` of every matching click, and [`_bucket_timeseries`](../../../be/services/analytics_service.py) counts them in a Python loop. Memory use and response time grow with the number of clicks in the window. With `interval=all`, that is every click the project has ever had.
+**Status.** Done in `225a313`. Verified on SQLite; still needs checking on PostgreSQL.
 
-**Fix.** Group by the truncated timestamp in SQL and return `(bucket, count)` rows.
+**Problem.** `get_timeseries_raw` in [`crud/analytics.py`](../../../be/crud/analytics.py) selected the `created_at` of every matching click, and `_bucket_timeseries` in [`analytics_service.py`](../../../be/services/analytics_service.py) counted them in a Python loop. Memory use and response time grew with the number of clicks in the window. With `interval=all`, that was every click the project had ever had.
+
+**Fix.** `get_timeseries` groups by the truncated timestamp in SQL and returns `(bucket, count)` rows.
 
 | Dialect | Hour bucket | Day bucket |
 | --- | --- | --- |
 | PostgreSQL | `date_trunc('hour', created_at)` | `date_trunc('day', created_at)` |
 | SQLite (dev) | `strftime('%Y-%m-%d %H:00:00', created_at)` | `strftime('%Y-%m-%d 00:00:00', created_at)` |
 
-Choose the expression from `db.bind.dialect.name`, the same way [`crud/billing.py`](../../../be/crud/billing.py) picks its insert function. SQLite returns strings, so parse them to `datetime` in the CRUD function. Keep `_generate_buckets` in the service so empty hours and days still appear with `clicks: 0`.
+The expression is chosen from `db.bind.dialect.name`, the same way [`crud/billing.py`](../../../be/crud/billing.py) picks its insert function. SQLite returns strings, which the CRUD function parses to `datetime`. `_fill_timeseries` in the service adds the empty hours and days with `clicks: 0`.
+
+**Implementation note.** On PostgreSQL, the `'hour'` / `'day'` unit is written into the SQL as a literal, not passed as a bound parameter. PostgreSQL treats two bound parameters as different expressions even when their values match, so a bound unit in both `SELECT` and `GROUP BY` fails the grouping check.
 
 **Acceptance.**
-- The response for every `interval` and filter combination is identical to the current implementation.
+- The response for every `interval` and filter combination is identical to the previous implementation.
 - The query returns at most one row per bucket: 24 rows for `24h`, and at most 90 rows for `90d`.
 - Works on both PostgreSQL and SQLite.
 
 ### 3. Reuse one GeoIP reader (P1)
 
-**Problem.** [`_resolve_geo`](../../../be/services/link_service.py) opens a new `geoip2.database.Reader` for every click, which opens and maps the GeoLite2 database file each time.
+**Status.** Done in `225a313`.
 
-**Fix.** Open the reader once, on first use, and keep it at module level. `geoip2`'s reader is safe to share across the executor threads `record_click` already uses. If the file is missing or fails to open, return the existing `"unknown"` values and try again on the next click, so a missing file does not take down redirects.
+**Problem.** `_resolve_geo` in [`link_service.py`](../../../be/services/link_service.py) opened a new `geoip2.database.Reader` for every click, which opened and mapped the GeoLite2 database file each time.
+
+**Fix.** `_get_geo_reader` opens the reader on first use and keeps it at module level, behind a lock so two threads cannot open it at once. `geoip2`'s reader is safe to share across the executor threads `record_click` already uses. If the file is missing or fails to open, clicks record `"unknown"` and the next click tries again, so a missing file does not take down redirects.
 
 **Acceptance.**
 - The database file is opened once per process, not once per click.
@@ -82,7 +103,9 @@ Choose the expression from `db.bind.dialect.name`, the same way [`crud/billing.p
 
 ### 4. Fewer queries per click (P1)
 
-**Problem.** Recording one click on a project link runs 5 queries:
+**Status.** Done in `225a313`. Verified on SQLite; still needs checking on PostgreSQL.
+
+**Problem.** Recording one click on a project link ran 5 queries:
 
 | # | Query | Source |
 | - | --- | --- |
@@ -92,27 +115,39 @@ Choose the expression from `db.bind.dialect.name`, the same way [`crud/billing.p
 | 4 | Insert the click and commit | `create_click` in [`crud/click.py`](../../../be/crud/click.py) |
 | 5 | `SELECT` to refresh the click | `create_click` |
 
-The usage row exists for every click after the first in a period, so query 2 almost always does nothing. Nothing reads the refreshed click, so query 5 is wasted.
+The usage row exists for every click after the first in a period, so query 2 almost always did nothing. Nothing read the refreshed click, so query 5 was wasted.
 
 **Fix.**
-- In `_consume`, run the `UPDATE` first. Only when it matches no row (the row is missing, or the limit is reached), run the `ON CONFLICT DO NOTHING` insert and the `UPDATE` again. A click over the limit costs 4 queries, but that path is rare.
-- Remove `db.refresh(click)` from `create_click`, and stop returning the click if no caller uses it.
+- `_consume` runs the `UPDATE` first. Only when it matches no row (the row is missing, or the limit is reached) does it run the `ON CONFLICT DO NOTHING` insert and the `UPDATE` again.
+- `create_click` no longer refreshes or returns the click.
 
 `reserve_link` uses the same `_consume`, so creating a link gets the same saving.
+
+**Result.**
+
+| Case | Before | After |
+| --- | --- | --- |
+| Click within quota | 5 | 3 |
+| First click of a billing period | 5 | 5 |
+| Click over the quota | 5 | 4 |
 
 **Acceptance.**
 - A click on a project link within quota runs 3 queries: subscription, update, click insert.
 - The first click of a new period still creates the usage row and counts.
 - Clicks over the quota are still dropped, and links over the quota still return `402`.
-- Two simultaneous first clicks of a period do not lose a count or raise an error. The `ON CONFLICT DO NOTHING` insert already handles this race and must stay.
+- Two simultaneous first clicks of a period do not lose a count or raise an error. The `ON CONFLICT DO NOTHING` insert handles this race and must stay.
 
 ### 5. Breakdown row limits (P2)
 
-**Problem.** Every breakdown in [`crud/analytics.py`](../../../be/crud/analytics.py) except `top_links` returns every distinct value in the window. Referrer hosts and cities can run into the thousands.
+**Status.** Done in `225a313`. The [analytics PRD](analytics-prd.md) documents the new parameter.
 
-**Fix.** Add an optional `limit` query parameter to `GET /analytics/{project_slug}`. It applies to every breakdown `groupBy` and is ignored for `count` and `timeseries`. Default `50`, minimum `1`, maximum `500`. Rows stay sorted by clicks, highest first. `top_links` uses the same parameter in place of its hard-coded `20`.
+**Problem.** Every breakdown in [`crud/analytics.py`](../../../be/crud/analytics.py) except `top_links` returned every distinct value in the window. Referrer hosts and cities can run into the thousands.
 
-This is the one contract change in this PRD. The dashboard should confirm it never shows more than 50 rows in a breakdown before this ships, or pass a larger `limit` where it does.
+**Fix.** `GET /analytics/{project_slug}` takes an optional `limit` query parameter. It applies to every breakdown `groupBy` and is ignored for `count` and `timeseries`. Default `50`, minimum `1`, maximum `500`. Rows stay sorted by clicks, highest first. `top_links` uses the same parameter in place of its hard-coded `20`, so it now returns up to 50 links by default.
+
+This is the one contract change in this PRD. The dashboard was checked before it shipped:
+- The list widgets show at most 8 rows, so nothing visible changes.
+- The browser, OS and device donut charts use every row they receive. They would only lose slices for a project with more than 50 distinct browsers or operating systems.
 
 **Acceptance.**
 - Every breakdown returns at most `limit` rows, sorted by clicks.
@@ -120,9 +155,11 @@ This is the one contract change in this PRD. The dashboard should confirm it nev
 
 ### 6. Single-query project access check (P2)
 
-**Problem.** Every authenticated project endpoint loads the project by slug, then checks membership in a second query: [`_get_project_or_403`](../../../be/routers/projectRouter.py), the analytics router, and billing's `_get_project`. Billing then loads the member's role in a third query for owner-only routes.
+**Status.** Done in `225a313`.
 
-**Fix.** Add one CRUD function that returns the project and the caller's role in one query:
+**Problem.** Every authenticated project endpoint loaded the project by slug, then checked membership in a second query: `_get_project_or_403` in [`projectRouter.py`](../../../be/routers/projectRouter.py), the analytics router, and `_get_project` in the billing router. Billing used `get_member_role` for its second query, so owner-only routes also took 2.
+
+**Fix.** `get_project_with_role` in [`crud/project.py`](../../../be/crud/project.py) returns the project and the caller's role in one query:
 
 ```python
 select(Project, ProjectUsers.role)
@@ -133,23 +170,31 @@ select(Project, ProjectUsers.role)
 .where(Project.slug == slug)
 ```
 
-No row means `404`. A row with a `None` role means `403`. Owner-only routes compare the role. The three call sites use this function, and `is_project_member` is removed if nothing else uses it.
+No row means `404`. A row with a `None` role means `403`. Owner-only billing routes compare the role. All three routers use this function. `is_project_member` and `get_member_role` were removed. `get_project_by_slug` is still in `crud/project.py` but nothing calls it.
+
+**Implementation note.** When analytics is filtered to one link (`linkId`), checking that the link belongs to the project is still a separate query. It only runs when that filter is set.
 
 **Acceptance.**
 - Every project, analytics and billing endpoint checks access in 1 query.
-- `404` for an unknown slug, `403` for a non-member and `403` for a non-owner on owner-only billing routes, as today.
+- `404` for an unknown slug, `403` for a non-member and `403` for a non-owner on owner-only billing routes, as before.
 
 ### 7. Link update response (P2)
 
-**Problem.** [`update_project_link`](../../../be/routers/projectRouter.py) queries `LinkTag` directly in the router after `update_link` has already refreshed the link. That breaks the thin-router rule and costs an extra query. It also always returns `click_count: 0`, so the dashboard shows 0 clicks after any edit.
+**Status.** Done in `6529990`.
 
-**Fix.** Have `update_link` return a `LinkResponse` with tags loaded through `selectinload` and the real click count. Do this alongside item 1, since both change `update_link`.
+**Problem.** `update_project_link` in [`projectRouter.py`](../../../be/routers/projectRouter.py) queried `LinkTag` directly in the router after `update_link` had already refreshed the link. That broke the thin-router rule. It also always returned `click_count: 0`, so the dashboard showed 0 clicks after any edit.
+
+**Fix.** `update_link` reloads the link with its tags and click count after saving and returns a `LinkResponse`. It shares the query (`_select_links_with_clicks`) and the response builder (`_to_link_response`) with `get_project_links`. The `PATCH` handler returns what `update_link` gives back.
+
+The update takes the same number of queries as before; the change is that the response is correct.
 
 **Acceptance.**
 - The `PATCH` response has the link's real tags and click count.
 - The router contains no queries.
 
 ### 8. Check the click breakdown indexes (P3)
+
+**Status.** Open. Needs PostgreSQL with realistic data.
 
 **Problem.** `ix_click_country`, `ix_click_device` and `ix_click_referer` lead with the breakdown column. Every analytics query filters on project and time range first, so these indexes are probably never used. Every click insert still has to update all three.
 
@@ -172,12 +217,14 @@ All changes follow the existing rules in [`docs/CLAUDE.md`](../../CLAUDE.md):
 
 ## Rollout
 
-1. **Item 1 on its own**, as soon as possible.
-2. **Items 2–4** together. They don't change any response.
-3. **Items 5–7** together. Coordinate item 5 with the frontend.
-4. **Item 8** once there is enough production data to measure.
+The plan was to ship item 1 on its own first. In practice, items 1–6 shipped together in `225a313` and item 7 followed in `6529990`, all on branch `optimizations`.
 
-Only item 8 needs a migration. The developer generates and applies it:
+Before merging:
+
+1. Check items 2 and 4 on PostgreSQL (see [Testing](#testing)).
+2. Apply migration `51b0d418d0cc` if it is not already applied: `cd be && uv run alembic upgrade head`.
+
+Item 8 comes later, once there is enough production data to measure. It is the only item that needs a migration:
 
 ```bash
 cd be && uv run alembic revision --autogenerate -m "drop unused click indexes"
@@ -188,11 +235,27 @@ cd be && uv run alembic upgrade head
 
 ## Testing
 
-The backend has no automated test suite, so each item is checked by hand against the acceptance criteria above. Count queries by setting `echo=True` on the engine in [`be/database.py`](../../../be/database.py) and reading the SQL log. For item 2, save the current responses for each `interval` before the change and compare them afterwards.
+The backend has no automated test suite. Items 1–7 were checked against their acceptance criteria with scripts against an in-memory SQLite database, counting queries with a SQLAlchemy `before_cursor_execute` listener:
+
+| Item | What was checked |
+| --- | --- |
+| 1 | Cross-project update and delete return nothing and leave the link unchanged; own-project update and delete still work |
+| 2 | 500 random clicks: SQL buckets match the old Python bucketing exactly for `24h` (hourly) and `7d` (daily) |
+| 4 | Query counts for within-quota, first-of-period and over-quota clicks; over-quota clicks are refused |
+| 5 | Every breakdown returns `limit` rows sorted by clicks; `count` and `timeseries` ignore it; `limit=0` and `limit=501` return `422` |
+| 6 | `404`, `403` and owner-only `403` for every router, each in 1 query |
+| 7 | Real tags and click count after URL-only, tag-replace and tag-clear updates; link list unchanged |
+
+Still to check on PostgreSQL:
+
+- `groupBy=timeseries` with `interval=24h` and `interval=7d`: confirms the inlined `date_trunc` unit and the bucket values.
+- A click on a project link, and creating a link: confirms the reordered quota queries.
+
+To count queries on PostgreSQL, set `echo=True` on the engine in [`be/database.py`](../../../be/database.py) and read the SQL log.
 
 ---
 
 ## Open questions
 
-1. Is `50` the right default for breakdown `limit`, or should it match what the dashboard shows today?
+1. ~~Is `50` the right default for breakdown `limit`?~~ Kept at `50`: the dashboard's list widgets show at most 8 rows.
 2. Should the subscription lookup on the click path be cached for a short time? That would bring a click down to 2 queries, but changes to a plan would then take effect with a delay. It is out of scope here and worth deciding separately.
