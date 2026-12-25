@@ -1,7 +1,9 @@
 import re
 import asyncio
+import threading
 from urllib.parse import urlparse
 from uuid import UUID
+import geoip2.database
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from user_agents import parse as parse_ua
@@ -68,17 +70,27 @@ async def create_link_for_project(
         raise SlugTakenError
 
 
+_geo_reader: geoip2.database.Reader | None = None
+_geo_reader_lock = threading.Lock()
+
+
+def _get_geo_reader() -> geoip2.database.Reader:
+    global _geo_reader
+    if _geo_reader is None:
+        with _geo_reader_lock:
+            if _geo_reader is None:
+                _geo_reader = geoip2.database.Reader(GEOIP_DB_PATH)
+    return _geo_reader
+
+
 def _resolve_geo(ip: str) -> dict:
     try:
-        import geoip2.database
-
-        with geoip2.database.Reader(GEOIP_DB_PATH) as reader:
-            response = reader.city(ip)
-            return {
-                "country": response.country.name or "unknown",
-                "city": response.city.name or "unknown",
-                "country_code": response.country.iso_code or "unknown",
-            }
+        response = _get_geo_reader().city(ip)
+        return {
+            "country": response.country.name or "unknown",
+            "city": response.city.name or "unknown",
+            "country_code": response.country.iso_code or "unknown",
+        }
     except Exception:
         return {"country": "unknown", "city": "unknown", "country_code": "unknown"}
 

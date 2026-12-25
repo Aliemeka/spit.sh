@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_session
 from utils.jwt_auth import get_current_user
-from crud.project import get_member_role, get_project_by_slug
+from crud.project import get_project_with_role
 from models.project import Project, ProjectRole
 from schemas.billingSchema import (
     BillingState,
@@ -41,10 +41,10 @@ async def _get_project(
     session: AsyncSession,
     owner_only: bool = False,
 ) -> Project:
-    project = await get_project_by_slug(project_slug, session)
-    if not project:
+    found = await get_project_with_role(project_slug, user_id, session)
+    if not found:
         raise HTTPException(status_code=404, detail="Project not found")
-    role = await get_member_role(project.id, user_id, session)
+    project, role = found
     if role is None:
         raise HTTPException(
             status_code=403, detail="You do not have access to this project"

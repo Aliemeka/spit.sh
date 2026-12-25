@@ -56,19 +56,17 @@ def _generate_buckets(
     return buckets
 
 
-def _bucket_timeseries(
-    timestamps: List[datetime],
+def _fill_timeseries(
+    rows: List[Tuple[datetime, int]],
     start: datetime,
     end: datetime,
     granularity: str,
 ) -> List[TimeseriesBucket]:
-    buckets = _generate_buckets(start, end, granularity)
-    counts = {b: 0 for b in buckets}
-    for ts in timestamps:
-        key = _bucket_key(ts, granularity)
-        if key in counts:
-            counts[key] += 1
-    return [TimeseriesBucket(start=b, clicks=counts[b]) for b in buckets]
+    counts = dict(rows)
+    return [
+        TimeseriesBucket(start=b, clicks=counts.get(b, 0))
+        for b in _generate_buckets(start, end, granularity)
+    ]
 
 
 async def get_analytics(
@@ -86,6 +84,7 @@ async def get_analytics(
     utm_source: Optional[str] = None,
     utm_medium: Optional[str] = None,
     utm_campaign: Optional[str] = None,
+    limit: int = 50,
 ) -> Union[CountResponse, list]:
     start, end, granularity = await resolve_time_range(
         interval, db, project_id, link_id
@@ -111,8 +110,8 @@ async def get_analytics(
         return CountResponse(clicks=clicks)
 
     if group_by == GroupBy.timeseries:
-        timestamps = await analytics_crud.get_timeseries_raw(db, filters)
-        return _bucket_timeseries(timestamps, start, end, granularity)
+        rows = await analytics_crud.get_timeseries(db, filters, granularity)
+        return _fill_timeseries(rows, start, end, granularity)
 
     dispatch = {
         GroupBy.countries: analytics_crud.get_countries,
@@ -126,4 +125,4 @@ async def get_analytics(
         GroupBy.utm_campaigns: analytics_crud.get_utm_campaigns,
         GroupBy.top_links: analytics_crud.get_top_links,
     }
-    return await dispatch[group_by](db, filters)
+    return await dispatch[group_by](db, filters, limit)

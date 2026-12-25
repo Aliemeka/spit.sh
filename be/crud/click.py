@@ -7,7 +7,7 @@ from models.link import Click
 from schemas.clickSchema import ClickCreate
 
 
-async def create_click(payload: ClickCreate, db: AsyncSession) -> Click:
+async def create_click(payload: ClickCreate, db: AsyncSession) -> None:
     click = Click(
         city=payload.city,
         country=payload.country,
@@ -26,8 +26,6 @@ async def create_click(payload: ClickCreate, db: AsyncSession) -> Click:
     )
     db.add(click)
     await db.commit()
-    await db.refresh(click)
-    return click
 
 
 async def count_link_clicks(link_id: uuid.UUID, db: AsyncSession) -> int:

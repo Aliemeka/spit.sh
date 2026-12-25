@@ -9,8 +9,7 @@ from utils.jwt_auth import get_current_user
 from crud.project import (
     create_project,
     get_user_projects,
-    get_project_by_slug,
-    is_project_member,
+    get_project_with_role,
 )
 from crud.link import (
     get_project_links,
@@ -33,10 +32,11 @@ router = APIRouter(prefix="/projects", tags=["projects"])
 async def _get_project_or_403(
     project_slug: str, user_id: uuid.UUID, session: AsyncSession
 ):
-    project = await get_project_by_slug(project_slug, session)
-    if not project:
+    found = await get_project_with_role(project_slug, user_id, session)
+    if not found:
         raise HTTPException(status_code=404, detail="Project not found")
-    if not await is_project_member(project.id, user_id, session):
+    project, role = found
+    if role is None:
         raise HTTPException(
             status_code=403, detail="You do not have access to this project"
         )
@@ -115,12 +115,12 @@ async def update_project_link(
     session: AsyncSession = Depends(get_session),
 ):
     user_id = uuid.UUID(current_user["sub"])
-    await _get_project_or_403(project_slug, user_id, session)
+    project = await _get_project_or_403(project_slug, user_id, session)
 
     if payload.slug and is_reserved_slug(payload.slug):
         raise HTTPException(status_code=409, detail="Slug already exists")
 
-    link = await update_link(link_id, payload, session)
+    link = await update_link(link_id, project.id, payload, session)
     if not link:
         raise HTTPException(status_code=404, detail="Link not found")
 
@@ -153,8 +153,8 @@ async def delete_project_link(
     session: AsyncSession = Depends(get_session),
 ):
     user_id = uuid.UUID(current_user["sub"])
-    await _get_project_or_403(project_slug, user_id, session)
+    project = await _get_project_or_403(project_slug, user_id, session)
 
-    deleted = await delete_link(link_id, session)
+    deleted = await delete_link(link_id, project.id, session)
     if not deleted:
         raise HTTPException(status_code=404, detail="Link not found")
