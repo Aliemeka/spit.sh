@@ -76,12 +76,18 @@ async def _consume(
     project_id: uuid.UUID, counter: UsageCounter, limit: int, db: AsyncSession
 ) -> tuple[Plan, bool]:
     plan = await get_plan(project_id, db)
-    await billing_crud.ensure_usage_row(
-        project_id, plan.period_start, plan.period_end, db
-    )
+    max_value = getattr(plan.limits, limit)
     new_value = await billing_crud.increment_usage_if_below(
-        project_id, plan.period_start, counter, getattr(plan.limits, limit), db
+        project_id, plan.period_start, counter, max_value, db
     )
+    if new_value is None:
+        # Either the limit is reached or this period has no usage row yet.
+        await billing_crud.ensure_usage_row(
+            project_id, plan.period_start, plan.period_end, db
+        )
+        new_value = await billing_crud.increment_usage_if_below(
+            project_id, plan.period_start, counter, max_value, db
+        )
     return plan, new_value is not None
 
 

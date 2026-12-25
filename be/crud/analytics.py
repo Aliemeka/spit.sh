@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import Optional, List, Tuple, Any
-from sqlalchemy import func, and_, select
+from sqlalchemy import func, and_, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.link import Click, Link
@@ -90,20 +90,33 @@ async def get_count(db: AsyncSession, f: AnalyticsFilters) -> int:
     return result.scalar_one() or 0
 
 
-async def get_timeseries_raw(
-    db: AsyncSession, f: AnalyticsFilters
-) -> List[datetime]:
+def _bucket_expr(db: AsyncSession, granularity: str):
+    if db.bind.dialect.name == "postgresql":
+        # Inlined, not bound: Postgres treats two bound params as different
+        # expressions, so a bound unit would fail the GROUP BY check.
+        return func.date_trunc(literal_column(f"'{granularity}'"), Click.created_at)
+    fmt = "%Y-%m-%d %H:00:00" if granularity == "hour" else "%Y-%m-%d 00:00:00"
+    return func.strftime(fmt, Click.created_at)
+
+
+async def get_timeseries(
+    db: AsyncSession, f: AnalyticsFilters, granularity: str
+) -> List[Tuple[datetime, int]]:
+    bucket = _bucket_expr(db, granularity)
     stmt = (
-        _base_select(Click.created_at)
+        _base_select(bucket, func.count(Click.id))
         .where(and_(*_where_clauses(f)))
-        .order_by(Click.created_at.asc())
+        .group_by(bucket)
     )
     result = await db.execute(stmt)
-    return [row[0] for row in result.all()]
+    return [
+        (b if isinstance(b, datetime) else datetime.fromisoformat(b), clicks)
+        for b, clicks in result.all()
+    ]
 
 
 async def get_countries(
-    db: AsyncSession, f: AnalyticsFilters
+    db: AsyncSession, f: AnalyticsFilters, limit: int
 ) -> List[CountryBreakdown]:
     stmt = (
         _base_select(
@@ -114,6 +127,7 @@ async def get_countries(
         .where(and_(*_where_clauses(f)))
         .group_by(Click.country, Click.country_code)
         .order_by(func.count(Click.id).desc())
+        .limit(limit)
     )
     result = await db.execute(stmt)
     return [
@@ -122,7 +136,9 @@ async def get_countries(
     ]
 
 
-async def get_cities(db: AsyncSession, f: AnalyticsFilters) -> List[CityBreakdown]:
+async def get_cities(
+    db: AsyncSession, f: AnalyticsFilters, limit: int
+) -> List[CityBreakdown]:
     stmt = (
         _base_select(
             Click.city,
@@ -132,6 +148,7 @@ async def get_cities(db: AsyncSession, f: AnalyticsFilters) -> List[CityBreakdow
         .where(and_(*_where_clauses(f)))
         .group_by(Click.city, Click.country_code)
         .order_by(func.count(Click.id).desc())
+        .limit(limit)
     )
     result = await db.execute(stmt)
     return [
@@ -141,82 +158,86 @@ async def get_cities(db: AsyncSession, f: AnalyticsFilters) -> List[CityBreakdow
 
 
 async def _get_single_dim(
-    db: AsyncSession, f: AnalyticsFilters, column
+    db: AsyncSession, f: AnalyticsFilters, column, limit: int
 ) -> List[Tuple[str, int]]:
     stmt = (
         _base_select(column, func.count(Click.id).label("clicks"))
         .where(and_(*_where_clauses(f)))
         .group_by(column)
         .order_by(func.count(Click.id).desc())
+        .limit(limit)
     )
     result = await db.execute(stmt)
     return [(row[0], row[1]) for row in result.all()]
 
 
 async def get_devices(
-    db: AsyncSession, f: AnalyticsFilters
+    db: AsyncSession, f: AnalyticsFilters, limit: int
 ) -> List[DeviceBreakdown]:
-    rows = await _get_single_dim(db, f, Click.device)
+    rows = await _get_single_dim(db, f, Click.device, limit)
     return [DeviceBreakdown(device=name, clicks=clicks) for name, clicks in rows]
 
 
 async def get_browsers(
-    db: AsyncSession, f: AnalyticsFilters
+    db: AsyncSession, f: AnalyticsFilters, limit: int
 ) -> List[BrowserBreakdown]:
-    rows = await _get_single_dim(db, f, Click.browser)
+    rows = await _get_single_dim(db, f, Click.browser, limit)
     return [BrowserBreakdown(browser=name, clicks=clicks) for name, clicks in rows]
 
 
-async def get_oses(db: AsyncSession, f: AnalyticsFilters) -> List[OsBreakdown]:
-    rows = await _get_single_dim(db, f, Click.os)
+async def get_oses(
+    db: AsyncSession, f: AnalyticsFilters, limit: int
+) -> List[OsBreakdown]:
+    rows = await _get_single_dim(db, f, Click.os, limit)
     return [OsBreakdown(os=name, clicks=clicks) for name, clicks in rows]
 
 
 async def get_referers(
-    db: AsyncSession, f: AnalyticsFilters
+    db: AsyncSession, f: AnalyticsFilters, limit: int
 ) -> List[RefererBreakdown]:
-    rows = await _get_single_dim(db, f, Click.referer)
+    rows = await _get_single_dim(db, f, Click.referer, limit)
     return [RefererBreakdown(referer=name, clicks=clicks) for name, clicks in rows]
 
 
 async def _get_utm_breakdown(
-    db: AsyncSession, f: AnalyticsFilters, column
+    db: AsyncSession, f: AnalyticsFilters, column, limit: int
 ) -> List[Tuple[str, int]]:
     stmt = (
         _base_select(column, func.count(Click.id).label("clicks"))
         .where(and_(*_where_clauses(f), column.isnot(None)))
         .group_by(column)
         .order_by(func.count(Click.id).desc())
+        .limit(limit)
     )
     result = await db.execute(stmt)
     return [(row[0], row[1]) for row in result.all()]
 
 
 async def get_utm_sources(
-    db: AsyncSession, f: AnalyticsFilters
+    db: AsyncSession, f: AnalyticsFilters, limit: int
 ) -> List[UtmSourceBreakdown]:
-    rows = await _get_utm_breakdown(db, f, Click.utm_source)
+    rows = await _get_utm_breakdown(db, f, Click.utm_source, limit)
     return [UtmSourceBreakdown(utm_source=name, clicks=clicks) for name, clicks in rows]
 
 
 async def get_utm_mediums(
-    db: AsyncSession, f: AnalyticsFilters
+    db: AsyncSession, f: AnalyticsFilters, limit: int
 ) -> List[UtmMediumBreakdown]:
-    rows = await _get_utm_breakdown(db, f, Click.utm_medium)
+    rows = await _get_utm_breakdown(db, f, Click.utm_medium, limit)
     return [UtmMediumBreakdown(utm_medium=name, clicks=clicks) for name, clicks in rows]
 
 
 async def get_utm_campaigns(
-    db: AsyncSession, f: AnalyticsFilters
+    db: AsyncSession, f: AnalyticsFilters, limit: int
 ) -> List[UtmCampaignBreakdown]:
-    rows = await _get_utm_breakdown(db, f, Click.utm_campaign)
+    rows = await _get_utm_breakdown(db, f, Click.utm_campaign, limit)
     return [
         UtmCampaignBreakdown(utm_campaign=name, clicks=clicks) for name, clicks in rows
     ]
 
 
 async def get_top_links(
-    db: AsyncSession, f: AnalyticsFilters, limit: int = 20
+    db: AsyncSession, f: AnalyticsFilters, limit: int
 ) -> List[TopLinkBreakdown]:
     stmt = (
         _base_select(

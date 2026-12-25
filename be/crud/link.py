@@ -131,8 +131,19 @@ async def get_project_links(
     ]
 
 
-async def update_link(link_id: UUID, data: LinkUpdate, db: AsyncSession) -> Link | None:
-    link = await db.get(Link, link_id)
+async def _get_project_link(
+    link_id: UUID, project_id: UUID, db: AsyncSession
+) -> Link | None:
+    result = await db.execute(
+        select(Link).where(Link.id == link_id, Link.project_id == project_id)
+    )
+    return result.scalars().one_or_none()
+
+
+async def update_link(
+    link_id: UUID, project_id: UUID, data: LinkUpdate, db: AsyncSession
+) -> Link | None:
+    link = await _get_project_link(link_id, project_id, db)
     if not link:
         return None
 
@@ -161,8 +172,8 @@ async def update_link(link_id: UUID, data: LinkUpdate, db: AsyncSession) -> Link
     return link
 
 
-async def delete_link(link_id: UUID, db: AsyncSession) -> bool:
-    link = await db.get(Link, link_id)
+async def delete_link(link_id: UUID, project_id: UUID, db: AsyncSession) -> bool:
+    link = await _get_project_link(link_id, project_id, db)
     if not link:
         return False
     await db.execute(delete(LinkTag).where(LinkTag.link_id == link_id))

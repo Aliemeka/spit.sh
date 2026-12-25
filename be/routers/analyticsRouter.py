@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_session
 from utils.jwt_auth import get_current_user
 from utils.limiter import limiter
-from crud.project import get_project_by_slug, is_project_member
+from crud.project import get_project_with_role
 from crud import analytics as analytics_crud
 from services.analytics_service import get_analytics
 from schemas.analyticsSchema import GroupBy, Interval, Device
@@ -30,14 +30,21 @@ async def get_project_analytics(
     utm_source: Optional[str] = Query(default=None),
     utm_medium: Optional[str] = Query(default=None),
     utm_campaign: Optional[str] = Query(default=None),
+    limit: int = Query(
+        default=50,
+        ge=1,
+        le=500,
+        description="Maximum rows for breakdowns. Ignored for count and timeseries.",
+    ),
     current_user: dict = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
     user_id = uuid.UUID(current_user["sub"])
-    project = await get_project_by_slug(project_slug, session)
-    if not project:
+    found = await get_project_with_role(project_slug, user_id, session)
+    if not found:
         raise HTTPException(status_code=404, detail="Project not found")
-    if not await is_project_member(project.id, user_id, session):
+    project, role = found
+    if role is None:
         raise HTTPException(
             status_code=403, detail="You do not have access to this project"
         )
@@ -62,4 +69,5 @@ async def get_project_analytics(
         utm_source=utm_source,
         utm_medium=utm_medium,
         utm_campaign=utm_campaign,
+        limit=limit,
     )

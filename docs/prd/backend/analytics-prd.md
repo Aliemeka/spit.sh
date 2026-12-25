@@ -113,6 +113,12 @@ Single endpoint, scoped to a project via the path param. The `groupBy` query par
 | --------- | ---- | ------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `groupBy` | enum | `count` | `count`, `timeseries`, `countries`, `cities`, `devices`, `browsers`, `os`, `referers`, `utm_sources`, `utm_mediums`, `utm_campaigns` |
 
+**Result size:**
+
+| Param   | Type | Default | Notes                                                                                                                       |
+| ------- | ---- | ------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `limit` | int  | `50`    | `1`–`500`. Maximum rows for any breakdown, highest clicks first. Ignored for `count` and `timeseries`. Out of range → `422`. |
+
 **Dimension filters (all optional, all apply as additional `WHERE` clauses on the underlying click query and compose with `linkId`):**
 
 | Param          | Type              | Notes                                                                      |

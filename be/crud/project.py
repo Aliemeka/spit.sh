@@ -1,7 +1,7 @@
 import uuid
 from typing import List, Tuple
 from sqlalchemy.future import select
-from sqlalchemy import func
+from sqlalchemy import and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 from fastapi import HTTPException
@@ -39,26 +39,23 @@ async def get_project_by_slug(slug: str, db: AsyncSession) -> Project | None:
     return result.scalars().one_or_none()
 
 
-async def is_project_member(project_id: uuid.UUID, user_id: uuid.UUID, db: AsyncSession) -> bool:
+async def get_project_with_role(
+    slug: str, user_id: uuid.UUID, db: AsyncSession
+) -> Tuple[Project, ProjectRole | None] | None:
+    """None if the project does not exist; a None role if the user is not a member."""
     result = await db.execute(
-        select(ProjectUsers).where(
-            ProjectUsers.project_id == project_id,
-            ProjectUsers.user_id == user_id,
+        select(Project, ProjectUsers.role)
+        .outerjoin(
+            ProjectUsers,
+            and_(
+                ProjectUsers.project_id == Project.id,
+                ProjectUsers.user_id == user_id,
+            ),
         )
+        .where(Project.slug == slug)
     )
-    return result.scalars().one_or_none() is not None
-
-
-async def get_member_role(
-    project_id: uuid.UUID, user_id: uuid.UUID, db: AsyncSession
-) -> ProjectRole | None:
-    result = await db.execute(
-        select(ProjectUsers.role).where(
-            ProjectUsers.project_id == project_id,
-            ProjectUsers.user_id == user_id,
-        )
-    )
-    return result.scalars().one_or_none()
+    row = result.one_or_none()
+    return (row[0], row[1]) if row else None
 
 
 async def get_project_owner_id(
