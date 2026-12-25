@@ -2,7 +2,6 @@ import uuid
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.future import select
 
 from database import get_session
 from utils.jwt_auth import get_current_user
@@ -24,7 +23,6 @@ from services.link_service import (
     is_reserved_slug,
 )
 from services.entitlements import PlanLimitReached
-from models.link import LinkTag
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -123,26 +121,7 @@ async def update_project_link(
     link = await update_link(link_id, project.id, payload, session)
     if not link:
         raise HTTPException(status_code=404, detail="Link not found")
-
-    tag_rows = await session.execute(
-        select(LinkTag.tag).where(LinkTag.link_id == link.id)
-    )
-    tags = [row[0] for row in tag_rows.all()]
-
-    return LinkResponse(
-        id=link.id,
-        url=link.url,
-        slug=link.slug,
-        shortenUrl=link.shortenUrl,
-        tags=tags,
-        utm_source=link.utm_source,
-        utm_medium=link.utm_medium,
-        utm_campaign=link.utm_campaign,
-        utm_term=link.utm_term,
-        utm_content=link.utm_content,
-        click_count=0,
-        created_at=link.created_at,
-    )
+    return link
 
 
 @router.delete("/{project_slug}/links/{link_id}", status_code=204)
