@@ -5,6 +5,7 @@ from typing import List
 from sqlalchemy import delete, func
 from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 from sqlmodel import col
 
 from schemas.linkSchema import LinkCreate, LinkData, LinkResponse, LinkUpdate
@@ -93,40 +94,41 @@ async def create_link_with_user(
 async def get_project_links(
     project_id: UUID, db: AsyncSession, tag: str | None = None, limit=20, offset=0
 ) -> List[LinkResponse]:
+    click_count = (
+        select(func.count(Click.id))
+        .where(Click.link_id == Link.id)
+        .correlate(Link)
+        .scalar_subquery()
+    )
     stmt = (
-        select(Link, func.count(Click.id).label("click_count"))
-        .filter(col(Link.tags).any(col(LinkTag.tag) == tag) if tag else True)
-        .outerjoin(Click, Click.link_id == Link.id)
+        select(Link, click_count.label("click_count"))
         .where(Link.project_id == project_id)
-        .group_by(Link.id)
-        .order_by(Link.created_at.desc())
+        .options(selectinload(Link.tags))
+        .order_by(col(Link.created_at).desc())
         .limit(limit)
         .offset(offset)
     )
+    if tag:
+        stmt = stmt.where(col(Link.tags).any(LinkTag.tag == tag))
+
     rows = await db.execute(stmt)
-    results = []
-    for link, click_count in rows.all():
-        tag_rows = await db.execute(
-            select(LinkTag.tag).where(LinkTag.link_id == link.id)
+    return [
+        LinkResponse(
+            id=link.id,
+            url=link.url,
+            slug=link.slug,
+            shortenUrl=link.shortenUrl,
+            tags=[t.tag for t in link.tags],
+            utm_source=link.utm_source,
+            utm_medium=link.utm_medium,
+            utm_campaign=link.utm_campaign,
+            utm_term=link.utm_term,
+            utm_content=link.utm_content,
+            click_count=count,
+            created_at=link.created_at,
         )
-        tags = [row[0] for row in tag_rows.all()]
-        results.append(
-            LinkResponse(
-                id=link.id,
-                url=link.url,
-                slug=link.slug,
-                shortenUrl=link.shortenUrl,
-                tags=tags,
-                utm_source=link.utm_source,
-                utm_medium=link.utm_medium,
-                utm_campaign=link.utm_campaign,
-                utm_term=link.utm_term,
-                utm_content=link.utm_content,
-                click_count=click_count,
-                created_at=link.created_at,
-            )
-        )
-    return results
+        for link, count in rows.all()
+    ]
 
 
 async def update_link(link_id: UUID, data: LinkUpdate, db: AsyncSession) -> Link | None:

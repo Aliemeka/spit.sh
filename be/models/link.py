@@ -11,6 +11,10 @@ if TYPE_CHECKING:
 
 
 class Link(LinkBase, SQLModel, table=True):
+    __table_args__ = (
+        sa.Index("ix_link_project_created", "project_id", "created_at"),
+    )
+
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True, index=True)
     slug: str = Field(unique=True)
     shortenUrl: str
