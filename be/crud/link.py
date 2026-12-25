@@ -91,19 +91,41 @@ async def create_link_with_user(
     )
 
 
-async def get_project_links(
-    project_id: UUID, db: AsyncSession, tag: str | None = None, limit=20, offset=0
-) -> List[LinkResponse]:
+def _select_links_with_clicks():
     click_count = (
         select(func.count(Click.id))
         .where(Click.link_id == Link.id)
         .correlate(Link)
         .scalar_subquery()
     )
+    return select(Link, click_count.label("click_count")).options(
+        selectinload(Link.tags)
+    )
+
+
+def _to_link_response(link: Link, click_count: int) -> LinkResponse:
+    return LinkResponse(
+        id=link.id,
+        url=link.url,
+        slug=link.slug,
+        shortenUrl=link.shortenUrl,
+        tags=[t.tag for t in link.tags],
+        utm_source=link.utm_source,
+        utm_medium=link.utm_medium,
+        utm_campaign=link.utm_campaign,
+        utm_term=link.utm_term,
+        utm_content=link.utm_content,
+        click_count=click_count,
+        created_at=link.created_at,
+    )
+
+
+async def get_project_links(
+    project_id: UUID, db: AsyncSession, tag: str | None = None, limit=20, offset=0
+) -> List[LinkResponse]:
     stmt = (
-        select(Link, click_count.label("click_count"))
+        _select_links_with_clicks()
         .where(Link.project_id == project_id)
-        .options(selectinload(Link.tags))
         .order_by(col(Link.created_at).desc())
         .limit(limit)
         .offset(offset)
@@ -112,23 +134,7 @@ async def get_project_links(
         stmt = stmt.where(col(Link.tags).any(LinkTag.tag == tag))
 
     rows = await db.execute(stmt)
-    return [
-        LinkResponse(
-            id=link.id,
-            url=link.url,
-            slug=link.slug,
-            shortenUrl=link.shortenUrl,
-            tags=[t.tag for t in link.tags],
-            utm_source=link.utm_source,
-            utm_medium=link.utm_medium,
-            utm_campaign=link.utm_campaign,
-            utm_term=link.utm_term,
-            utm_content=link.utm_content,
-            click_count=count,
-            created_at=link.created_at,
-        )
-        for link, count in rows.all()
-    ]
+    return [_to_link_response(link, count) for link, count in rows.all()]
 
 
 async def _get_project_link(
@@ -142,7 +148,7 @@ async def _get_project_link(
 
 async def update_link(
     link_id: UUID, project_id: UUID, data: LinkUpdate, db: AsyncSession
-) -> Link | None:
+) -> LinkResponse | None:
     link = await _get_project_link(link_id, project_id, db)
     if not link:
         return None
@@ -168,8 +174,13 @@ async def update_link(
             db.add(LinkTag(link_id=link_id, tag=tag))
 
     await db.commit()
-    await db.refresh(link)
-    return link
+    result = await db.execute(
+        _select_links_with_clicks()
+        .where(Link.id == link_id)
+        .execution_options(populate_existing=True)
+    )
+    updated, click_count = result.one()
+    return _to_link_response(updated, click_count)
 
 
 async def delete_link(link_id: UUID, project_id: UUID, db: AsyncSession) -> bool:
