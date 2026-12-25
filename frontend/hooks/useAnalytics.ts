@@ -3,18 +3,22 @@
 import { useQuery } from "@tanstack/react-query";
 import { getAnalyticsAction } from "@/app/actions/analytics";
 import { useWorkspace } from "@/providers/WorkspaceProvider";
-import { AnalyticsFilters, GroupBy } from "@/lib/types/analyticsTypes";
+import {
+  AnalyticsFilters,
+  AnalyticsQuery,
+  GroupBy,
+} from "@/lib/types/analyticsTypes";
 
 const STALE_TIME = 30_000;
 
 function useAnalyticsQuery<G extends GroupBy>(
   groupBy: G,
-  filters?: AnalyticsFilters,
+  query?: AnalyticsQuery,
 ) {
   const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["analytics", slug, groupBy, filters ?? {}],
-    queryFn: () => getAnalyticsAction(slug, groupBy, filters),
+    queryKey: ["analytics", slug, groupBy, query ?? {}],
+    queryFn: () => getAnalyticsAction(slug, groupBy, query),
     staleTime: STALE_TIME,
   });
 }
@@ -25,8 +29,8 @@ export const useAnalyticsCount = (filters?: AnalyticsFilters) =>
 export const useAnalyticsTimeseries = (filters?: AnalyticsFilters) =>
   useAnalyticsQuery("timeseries", filters);
 
-export const useAnalyticsCountries = (filters?: AnalyticsFilters) =>
-  useAnalyticsQuery("countries", filters);
+export const useAnalyticsCountries = (query?: AnalyticsQuery) =>
+  useAnalyticsQuery("countries", query);
 
 export const useAnalyticsCities = (filters?: AnalyticsFilters) =>
   useAnalyticsQuery("cities", filters);

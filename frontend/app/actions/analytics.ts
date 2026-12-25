@@ -5,7 +5,7 @@ import { API_URL } from "@/lib/config/public_env";
 import { getSessionToken } from "./auth";
 import {
   AnalyticsCount,
-  AnalyticsFilters,
+  AnalyticsQuery,
   BrowserBreakdown,
   CityBreakdown,
   CountryBreakdown,
@@ -44,12 +44,12 @@ type GroupByReturnMap = {
 export async function getAnalyticsAction<G extends GroupBy>(
   projectSlug: string,
   groupBy: G,
-  filters?: AnalyticsFilters,
+  query?: AnalyticsQuery,
 ): Promise<GroupByReturnMap[G]> {
   const token = await getToken();
   const res = await axios.get(`${API_URL}/analytics/${projectSlug}`, {
     headers: { Authorization: `Bearer ${token}` },
-    params: { groupBy, ...filters },
+    params: { groupBy, ...query },
   });
   return res.data;
 }

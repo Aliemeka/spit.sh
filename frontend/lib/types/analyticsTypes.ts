@@ -30,6 +30,11 @@ export interface AnalyticsFilters {
   utm_campaign?: string;
 }
 
+export interface AnalyticsQuery extends AnalyticsFilters {
+  /** Max rows for breakdowns (1–500). The API defaults to 50 when omitted. */
+  limit?: number;
+}
+
 export interface AnalyticsCount {
   clicks: number;
 }
