@@ -17,7 +17,7 @@ const LinkPage = () => {
 
   const showModal = searchParams.get("action") === "new_link";
 
-  const { links, loading, refresh } = useProjectLinks({ limit: 5 });
+  const { links, loading, refresh } = useProjectLinks({ limit: 10 });
 
   const openModal = () => {
     router.push(`?action=new_link`);
