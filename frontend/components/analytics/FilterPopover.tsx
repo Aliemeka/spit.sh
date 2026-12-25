@@ -174,12 +174,16 @@ const LinkPicker: FC<{
   );
 };
 
+// Covers every ISO 3166 country (249) plus "unknown", within the API's max of 500.
+const COUNTRY_PICKER_LIMIT = 250;
+
 const CountryPicker: FC<{
   currentCountry?: string;
   onSelect: (code: string) => void;
 }> = ({ currentCountry, onSelect }) => {
   const { data: countries = [], isLoading } = useAnalyticsCountries({
     interval: "all",
+    limit: COUNTRY_PICKER_LIMIT,
   });
   return (
     <Command className='bg-transparent'>

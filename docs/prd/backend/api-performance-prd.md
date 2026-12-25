@@ -148,6 +148,7 @@ The usage row exists for every click after the first in a period, so query 2 alm
 This is the one contract change in this PRD. The dashboard was checked before it shipped:
 - The list widgets show at most 8 rows, so nothing visible changes.
 - The browser, OS and device donut charts use every row they receive. They would only lose slices for a project with more than 50 distinct browsers or operating systems.
+- The country filter picker lists every country with clicks (`interval: "all"`) so users can search it. It passes `limit: 250`, enough for every ISO 3166 country, so countries outside the top 50 stay selectable.
 
 **Acceptance.**
 - Every breakdown returns at most `limit` rows, sorted by clicks.
